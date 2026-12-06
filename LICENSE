@@ -1,0 +1,21 @@
+ShedMiners Split - please read
+
+WHAT IT DOES
+ShedMiners Split lets one miner share its hashrate between several pools. You choose the pools, wallets and weights in the dashboard. Your wallets, pools and settings stay on your PC.
+
+DEV FEE: 2%  (openly disclosed)
+On SHA-256 and Scrypt profiles, 2% of each miner's hashing time goes to the ShedMiners dev pool at shed-p00l.com:
+  - 36 seconds out of every 30 minutes, per miner.
+  - SHA-256: shed-p00l BCH PROP (stratum+tcp://174.138.71.205:3334).
+  - Scrypt: shed-p00l LTC + DOGE PROP (stratum+tcp://174.138.71.205:3336).
+  - Kadena: no dev fee.
+The fee is shown in the dashboard ("Dev fee: 2%"), is not counted in your own pool split or stats, and if the dev pool cannot be reached your miner simply stays on your own pools.
+
+NETWORK
+The program listens for your miners on ports 3350 (SHA-256), 3351 (Scrypt) and 3352 (Kadena) on this PC, and the setup can ask Windows Firewall to allow them. The dashboard is only reachable from this PC unless you change that yourself.
+Once a day, and when you open the dashboard, it checks https://shed-p00l.com/split/version.json for a newer version. It only installs an update when you press the Update button, and it checks the download's SHA256 first.
+
+NO WARRANTY
+Mining involves risk. This software is provided as is, without warranty. You are responsible for your miners, pools and wallets.
+
+By continuing you accept the 2% dev fee described above.

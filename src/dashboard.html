@@ -1,0 +1,137 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShedMiners Split</title><style>
+:root{--red:#14803a;--dred:#12301a;--gold:#5dff7a;--bg:#030603;--panel:#080f08;--panel2:#0f1b10;--txt:#e6ffe9;--mut:#8fbf9f;--line:#1c3a1f;--glow:#39ff1440}
+body{font-family:Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--txt);margin:0}
+header{background:linear-gradient(90deg,#0b2a10,#050a05 70%);border-bottom:2px solid var(--gold);box-shadow:0 2px 18px var(--glow);padding:14px 22px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+header h1{font-size:22px;margin:0;color:var(--gold);letter-spacing:.5px;text-shadow:0 0 10px #39ff1480;display:flex;align-items:center;gap:12px}header h1 img{width:44px;height:44px;border-radius:50%;box-shadow:0 0 14px #39ff1466}header h1 b{color:#fff}header span{color:var(--mut);font-size:14px}
+a{color:var(--gold)}
+main{padding:18px 22px;max-width:1250px;margin:auto}
+.card{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--gold);border-radius:10px;padding:18px;margin-bottom:18px;box-shadow:0 0 14px #39ff1414}
+.top{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px}
+.top h2{margin:0;font-size:19px;color:var(--gold)}.sub{color:var(--mut);font-size:13px;margin-top:4px}
+.badge{display:inline-block;padding:5px 12px;border-radius:20px;font-weight:600;font-size:14px;margin-bottom:6px}
+.on{background:#12803a}.off{background:#3a1414}.dis{background:#444}
+button{padding:8px 14px;border:0;border-radius:6px;background:var(--panel2);color:#fff;cursor:pointer;font-size:14px;margin:2px;border:1px solid var(--line)}
+button.go{background:#12803a}button.stop{background:#2a1414;border-color:#5a2a2a}button.main{background:var(--red);border-color:var(--gold);box-shadow:0 0 8px #39ff1430}button.sel{outline:2px solid var(--gold)}
+table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{padding:7px 6px;text-align:left;border-bottom:1px solid var(--line)}
+th{color:var(--gold);font-weight:500}.ok{color:#6fdc8c}.bad{color:#ff8a80}.warn{color:#ffd27a}
+.bar{background:#0d0907;border-radius:4px;height:8px;width:110px;position:relative;display:inline-block;vertical-align:middle}
+.bar i{position:absolute;left:0;top:0;bottom:0;background:#1fd65a;border-radius:4px;box-shadow:0 0 6px #39ff1466}.bar b{position:absolute;top:-3px;width:2px;height:14px;background:var(--gold)}
+#ed{position:fixed;inset:0;background:#000d;display:none;overflow:auto}
+#ed .box{background:var(--panel);border:1px solid var(--gold);max-width:980px;margin:30px auto;padding:22px;border-radius:12px}
+input,select{background:#0d0907;color:#fff;border:1px solid var(--line);border-radius:5px;padding:6px;font-size:14px}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin:8px 0;align-items:center}label{color:var(--mut);font-size:14px}
+.help{color:var(--mut);font-size:13px;margin:4px 0 10px}#err{color:#ff8a80;margin:10px 0}.days label{margin-right:6px;color:var(--txt)}
+.stats{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px}.stat{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:200px}
+.stat small{color:var(--mut);display:block}.stat b{font-size:20px;color:var(--gold)}
+.fee{background:#0a1f0e;border:1px solid #1f5a2a;color:#c8f5d0;border-radius:8px;padding:8px 12px;font-size:13px;margin-top:10px}
+#upd{display:none;background:#0d2a12;border:1px solid var(--gold);box-shadow:0 0 14px var(--glow);border-radius:10px;padding:12px 16px;margin-bottom:18px}
+footer{max-width:1250px;margin:10px auto 30px;padding:0 22px;color:var(--mut);font-size:13px;border-top:1px solid var(--line);padding-top:12px}
+.blk td{color:#b6ffc4}
+</style></head><body>
+<header><h1><img src="/logo.png" alt="B0RG"><span>Shed<b>Miners</b> Split</span></h1><span><a href="https://shed-p00l.com" target="_blank" rel="noopener">shed-p00l.com</a> &middot; <span id="clock"></span></span></header>
+<main><div id="upd"></div><div id="totals"></div><div id="profiles">Loading...</div><button class="main" onclick="edit(null)">+ Add a profile</button>
+<p class="help">Point a miner at this PC and the profile's port. The proxy shares its hashrate between the pools by the weights you set, and follows the schedule. The bright mark on each bar is the target share, the green bar is what each pool actually got over about the last hour.</p>
+<p><a href="/logout">Log out</a> &nbsp;|&nbsp; <a href="#" onclick="chpw();return false">Change password</a> &nbsp;|&nbsp; <a href="#" onclick="quitApp();return false">Quit ShedMiners Split</a></p></main>
+<footer>ShedMiners Split v<span id="ver">?</span> &middot; <b>Dev fee: <span id="feepct">2</span>%</b> (SHA-256 and Scrypt only; 36 seconds of every 30 minutes goes to the ShedMiners dev pool, and it is not counted in your stats) &middot; <a href="https://shed-p00l.com" target="_blank" rel="noopener">shed-p00l.com</a> &middot; Your settings and stats are kept in <span id="ddir"></span></footer>
+<div id="ed"><div class="box" id="edbox"></div></div>
+<script>
+let CFG=null, ALGOS={};
+const DAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json','X-Splitproxy':'1'},body:JSON.stringify(b)}:{});
+ if(r.status==401){location.reload();return}const j=await r.json();if(!r.ok)throw new Error(j.error||'error');return j}
+async function loadCfg(){const j=await api('/api/config');CFG=j.config;ALGOS=j.algos}
+async function refresh(){try{const s=await api('/api/status');document.getElementById('clock').textContent=s.time;render(s)}catch(e){}}
+function poolState(u){if(!u.enabled)return['','turned off'];if(u.state=='ready')return['ok','connected'];if(u.state=='stopped')return['','waits for a miner'];
+ if(u.state=='connecting')return['warn','connecting'];return['bad',u.state+(u.last_error?' - '+u.last_error:'')]}
+function fd(d){if(d==null)return'-';d=+d;for(const u of['','K','M','G','T','P','E']){if(Math.abs(d)<1000)return(+d.toFixed(2))+u;d/=1000}return d.toFixed(2)+'Z'}
+function tm(t){return new Date(t*1000).toLocaleString()}
+function bst(b){return b?`<b>${fd(b.diff)}</b><div class="sub">${esc(b.worker||'?')} &middot; ${tm(b.time)}</div>`:'-'}
+function bst1(b){return b?`${fd(b.diff)}`:'-'}
+function statBox(title,st){return `<div class="stat"><small>${title}</small>Best share: <b>${bst1(st.best_all)}</b> <span class="sub">(all time)</span><br>Best since start: <b>${bst1(st.best_session)}</b><br>Blocks found: <b>${st.blocks_all}</b> all time, <b>${st.blocks_session}</b> since start</div>`}
+function renderTotals(s){let h=`<div class="card"><div class="top"><div><h2>Best shares and blocks found</h2><div class="sub">A block is counted when an accepted share is at or above the network difficulty. Dev fee shares are never included here.</div></div></div><div class="stats">${statBox('All profiles',s.stats)}`;
+ for(const p of s.profiles)h+=statBox(esc(p.name),p.stats);
+ h+='</div>';
+ const bl=s.blocks_all||[];
+ if(bl.length){h+='<table class="blk"><tr><th>Time</th><th>Profile</th><th>Pool</th><th>Worker</th><th>Share difficulty</th><th>Network difficulty</th></tr>';
+  for(const b of bl)h+=`<tr><td>${tm(b.time)}</td><td>${esc(b.profile)}</td><td>${esc(b.pool)}</td><td>${esc(b.worker)}</td><td>${fd(b.diff)}</td><td>${fd(b.net_diff)}</td></tr>`;h+='</table>'}
+ else h+='<div class="sub" style="margin-top:10px">No blocks found yet. Good luck!</div>';
+ document.getElementById('totals').innerHTML=h+'</div>'}
+function renderUpd(s){const e=document.getElementById('upd');if(!s.update){e.style.display='none';return}
+ e.style.display='block';e.innerHTML=`<b>Update available: version ${esc(s.update.version)}</b> (you have ${esc(s.version)}). ${esc(s.update.notes||'')} <button class="main" onclick="doUpdate()">Update available - install now</button><div class="sub">Downloads the installer, checks its checksum, then installs over this version. Your pools, settings, password and stats are kept.</div>`}
+async function doUpdate(){if(!confirm('Download and install the update now? Mining pauses for a minute while it installs; miners reconnect by themselves.'))return;
+ try{const r=await api('/api/update/apply',{});alert(r.message)}catch(e){alert(e.message)}}
+async function chpw(){const o=prompt('Current password:');if(o===null)return;const n=prompt('New password (at least 6 characters):');if(!n)return;
+ try{await api('/api/password',{old:o,new:n});alert('Password changed. Please log in again.');location.reload()}catch(e){alert(e.message)}}
+async function quitApp(){if(!confirm('Quit ShedMiners Split? Your miners will stop hashing through it until you start it again (Start menu > ShedMiners Split).'))return;try{await api('/api/quit',{})}catch(e){}document.body.innerHTML='<p style="padding:30px">ShedMiners Split has stopped. Start it again from the Start menu or the Desktop shortcut.</p>'}
+function render(s){let h='';renderTotals(s);renderUpd(s);
+ document.getElementById('ver').textContent=s.version;document.getElementById('feepct').textContent=s.devfee_pct;document.getElementById('ddir').textContent=s.data_dir||'';
+ for(const p of s.profiles){
+ const st=!p.enabled?'<span class="badge dis">PROFILE OFF</span>':p.state=='hashing'?'<span class="badge on">HASHING</span>':'<span class="badge off">STOPPED</span>';
+ h+=`<div class="card"><div class="top"><div><h2>${esc(p.name)}</h2><div class="sub">${esc(p.algo_label)} &middot; miners connect to port <b>${p.port}</b> &middot; ${esc(p.state_reason)}</div>
+ ${p.listen_error?`<div class="bad">Port problem: ${esc(p.listen_error)}</div>`:''}</div><div style="text-align:right">${st}<br>
+ <button class="go ${p.override=='on'?'sel':''}" onclick="ov('${p.id}','on')">Hash now</button>
+ <button class="stop ${p.override=='off'?'sel':''}" onclick="ov('${p.id}','off')">Stop now</button>
+ <button class="${p.override=='auto'?'sel':''}" onclick="ov('${p.id}','auto')">Follow schedule</button>
+ <button class="main" onclick="edit('${p.id}')">Edit</button></div></div>`;
+ if(!p.pools.length)h+='<div class="sub" style="margin-top:10px">No pools yet. Press Edit to add them.</div>';else{
+ h+=`<table><tr><th>Pool</th><th>Status</th><th>Split: target / actual</th><th>Accepted</th><th>Rejected</th><th>Hashrate 10 min</th><th>1 hour</th><th>Miners now</th><th>Best share (all time / since start)</th><th>Blocks</th></tr>`;
+ for(const u of p.pools){const [c,t]=poolState(u);
+  h+=`<tr><td><b>${esc(u.name)}</b><br><span class="sub">${esc(u.address)}</span></td><td class="${c}">${esc(t)}</td>
+  <td><span class="bar"><i style="width:${Math.min(100,u.actual_pct)}%"></i><b style="left:${Math.min(100,u.target_pct)}%"></b></span> ${u.target_pct}% / ${u.actual_pct}%</td>
+  <td class="ok">${u.accepted}</td><td class="${u.rejected?'warn':''}">${u.rejected} (${u.reject_pct}%)</td><td>${u.hashrate_10m_text}</td><td>${u.hashrate_1h_text}</td><td>${u.miners_now}</td><td>${bst1(u.stats.best_all)} / ${bst1(u.stats.best_session)}</td><td>${u.stats.blocks_all}</td></tr>`}
+ h+=`</table><div class="sub" style="margin-top:10px">Total accepted hashrate: ${p.total_hashrate_10m_text} (10 min)${p.net_diff?' &middot; Network difficulty: '+fd(p.net_diff):''}</div>`}
+ if(p.devfee.pct)h+=`<div class="fee">Dev fee: ${p.devfee.pct}% on this profile (36 seconds of every 30 minutes goes to the ShedMiners dev pool, then your own pools again). Dev pool: ${esc(p.devfee.state)}. Dev fee time so far: ${Math.round(p.devfee.seconds/60)} min, ${p.devfee.accepted} shares. These are not counted in your pool split or stats above.</div>`;
+ else h+=`<div class="sub" style="margin-top:8px">No dev fee on this profile.</div>`;
+ if(p.miners.length){h+=`<table><tr><th>Miner</th><th>From</th><th>Mining for</th><th>Accepted</th><th>Rejected</th><th>Hashrate</th><th>Connected</th></tr>`;
+  for(const m of p.miners)h+=`<tr><td>${esc(m.worker||'?')}</td><td>${esc(m.peer)}</td><td>${esc(m.pool||'waiting for a pool')}</td><td>${m.accepted}</td><td>${m.rejected+m.filtered_low_diff}</td><td>${m.hashrate_10m_text}</td><td>${m.connected_min} min</td></tr>`;h+='</table>'}
+ else h+='<div class="sub" style="margin-top:8px">No miners connected.</div>';
+ h+='</div>'}
+ document.getElementById('profiles').innerHTML=h}
+async function ov(id,mode){try{await api('/api/override',{id,mode});await loadCfg();refresh()}catch(e){alert(e.message)}}
+let ED=null,EDID=null;
+function edit(id){EDID=id;ED=id?JSON.parse(JSON.stringify(CFG.profiles.find(p=>p.id==id))):{name:'New profile',algo:'scrypt',listen_port:'',enabled:true,slice_seconds:30,local_share_check:true,override:'auto',pools:[],schedule:{enabled:false,windows:[{days:[0,1,2,3,4,5,6],start:'06:00',end:'22:00'}],idle_action:'stop',idle_pool:'',sleep_hook:{type:'none',enabled:false,miners:[]}}};
+ drawEd();document.getElementById('ed').style.display='block'}
+function drawEd(){const p=ED;let h=`<h2>${EDID?'Edit':'Add'} profile</h2>
+<div class="row"><label>Name <input id="f_name" value="${esc(p.name)}"></label>
+<label>Algorithm <select id="f_algo">${Object.entries(ALGOS).map(([k,v])=>`<option value="${k}" ${p.algo==k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
+<label>Miner port <input id="f_port" size="6" value="${esc(p.listen_port)}"></label>
+<label><input type="checkbox" id="f_en" ${p.enabled?'checked':''}> Profile on</label></div>
+<div class="row"><label>Change pool every <input id="f_slice" size="4" value="${esc(p.slice_seconds)}"> seconds</label></div>
+<div class="help">Each miner works for one pool at a time and moves to the next one at the end of this period, so over time every pool gets its share. 30 seconds is a good default (Kadena: 600, because a Kadena miner has to reconnect to change pool).</div>
+<h3>Pools and split</h3><table><tr><th>Name</th><th>Address</th><th>Port</th><th>Username (wallet)</th><th>Password</th><th>Weight</th><th>On</th><th></th></tr>`;
+ p.pools.forEach((u,i)=>{h+=`<tr><td><input data-i="${i}" data-k="name" value="${esc(u.name)}" size="14"></td><td><input data-i="${i}" data-k="host" value="${esc(u.host)}" size="16"></td>
+ <td><input data-i="${i}" data-k="port" value="${esc(u.port)}" size="5"></td><td><input data-i="${i}" data-k="user" value="${esc(u.user)}" size="24"></td>
+ <td><input data-i="${i}" data-k="password" value="${esc(u.password)}" size="12"></td><td><input data-i="${i}" data-k="weight" value="${esc(u.weight)}" size="4"></td>
+ <td><input type="checkbox" data-i="${i}" data-k="enabled" ${u.enabled?'checked':''}></td><td><button onclick="sync();ED.pools.splice(${i},1);drawEd()">Remove</button></td></tr>`});
+ h+=`</table><button onclick="sync();ED.pools.push({name:'Pool '+(ED.pools.length+1),host:'',port:'',user:'',password:'x',weight:10,enabled:true});drawEd()">+ Add pool</button>
+<div class="help">Weights are shares: 60 / 30 / 10 means 60%, 30% and 10% of the hashrate. If a pool goes down, its share goes to the others until it comes back. All pools in one profile must be the same algorithm.</div>
+<h3>Schedule (this PC's clock)</h3><div class="row"><label><input type="checkbox" id="s_en" ${p.schedule.enabled?'checked':''}> Use a schedule</label></div>
+<div class="help">With a schedule on, miners hash only inside these hours. Outside them they stop (or go to one off-hours pool). The Hash now / Stop now buttons on the main page win over the schedule until you press Follow schedule.</div>`;
+ p.schedule.windows.forEach((w,i)=>{h+=`<div class="row days">Hash from <input data-w="${i}" data-k="start" value="${esc(w.start)}" size="5"> to <input data-w="${i}" data-k="end" value="${esc(w.end)}" size="5"> on
+ ${DAYS.map((d,di)=>`<label><input type="checkbox" data-w="${i}" data-d="${di}" ${w.days.includes(di)?'checked':''}>${d}</label>`).join('')}
+ <button onclick="sync();ED.schedule.windows.splice(${i},1);drawEd()">Remove</button></div>`});
+ h+=`<button onclick="sync();ED.schedule.windows.push({days:[0,1,2,3,4,5,6],start:'06:00',end:'22:00'});drawEd()">+ Add hours</button>
+<div class="help">Times use the 24-hour clock (22:00 = 10 PM). Hours can run past midnight, e.g. 22:00 to 06:00.</div>
+<div class="row"><label>Outside those hours: <select id="s_idle"><option value="stop" ${p.schedule.idle_action!='pool'?'selected':''}>Stop hashing</option><option value="pool" ${p.schedule.idle_action=='pool'?'selected':''}>Send everything to one pool</option></select></label>
+<label>Off-hours pool <select id="s_pool"><option value="">-</option>${p.pools.map(u=>`<option value="${esc(u.id||'')}" ${p.schedule.idle_pool==u.id&&u.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select></label></div>
+<div class="help">"Stop hashing" only stops sending work. To also save power, the miner can be put to sleep through its own API (checked on an Elphapex DG1+: sleep takes about 20 seconds, waking takes about 3 minutes before the first share; other brands are not supported yet). New pools appear in the off-hours list after you save once.</div>
+<div class="row"><label><input type="checkbox" id="h_en" ${p.schedule.sleep_hook.enabled?'checked':''}> Put these Elphapex miners to sleep outside the hours</label></div>
+<div class="row"><label>Miner IPs (comma separated) <input id="h_ips" size="30" value="${esc((p.schedule.sleep_hook.miners||[]).map(m=>m.ip).join(', '))}"></label>
+<label>Sleep mode <input id="h_sl" size="6" value="${esc(String(((p.schedule.sleep_hook.miners||[])[0]||{}).sleep_mode??-1000))}"></label>
+<label>Wake mode <input id="h_wk" size="6" value="${esc(String(((p.schedule.sleep_hook.miners||[])[0]||{}).wake_mode??-200))}"></label></div>
+<div class="help">Wake mode is the mode the miner mines in (-200 is the DG1+ low-power mode, 0 is normal). Only the miners listed are touched.</div>
+<div id="err"></div><button class="main" onclick="save()">Save</button> <button onclick="document.getElementById('ed').style.display='none'">Cancel</button>
+${EDID?`<button class="stop" style="float:right" onclick="del()">Delete profile</button>`:''}`;
+ document.getElementById('edbox').innerHTML=h}
+function sync(){const p=ED;p.name=f_name.value;p.algo=f_algo.value;p.listen_port=f_port.value;p.enabled=f_en.checked;p.slice_seconds=f_slice.value;
+ document.querySelectorAll('[data-i]').forEach(e=>{const u=p.pools[e.dataset.i];u[e.dataset.k]=e.type=='checkbox'?e.checked:e.value});
+ p.schedule.windows.forEach(w=>w.days=[]);
+ document.querySelectorAll('[data-w]').forEach(e=>{const w=p.schedule.windows[e.dataset.w];if(e.dataset.d!==undefined){if(e.checked)w.days.push(+e.dataset.d)}else w[e.dataset.k]=e.value});
+ p.schedule.enabled=s_en.checked;p.schedule.idle_action=s_idle.value;p.schedule.idle_pool=s_pool.value;
+ p.schedule.sleep_hook={type:'elphapex',enabled:h_en.checked,miners:h_ips.value.split(',').map(s=>s.trim()).filter(Boolean).map(ip=>({ip:ip,sleep_mode:h_sl.value,wake_mode:h_wk.value}))}}
+async function save(){sync();try{await api('/api/profile',{old_id:EDID,profile:ED});document.getElementById('ed').style.display='none';await loadCfg();refresh()}catch(e){document.getElementById('err').textContent=e.message}}
+async function del(){if(!confirm('Delete this profile? Miners on its port will be disconnected.'))return;await api('/api/delete',{id:EDID});document.getElementById('ed').style.display='none';await loadCfg();refresh()}
+loadCfg().then(refresh);setInterval(refresh,5000);
+</script></body></html>
