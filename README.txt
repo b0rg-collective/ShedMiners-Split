@@ -11,13 +11,14 @@ INSTALL
      yet. Click "More info", then "Run anyway". You can compare the file's SHA256 with the one
      published next to the download (see "CHECK THE DOWNLOAD").
   2. Your browser opens the dashboard. First time only: choose a dashboard password.
-  3. Press "Edit" on a profile (SHA-256, Scrypt or Kadena) and add your pools:
+  3. Press "Edit" on a profile (SHA-256, Scrypt, Kadena, Equihash or Blake2b) and add your pools:
        Address and Port   the pool's stratum address (stratum+tcp:// can be left off)
        Username (wallet)  YOUR wallet address for that coin (add .workername if you like)
        Password           usually x  (some pools want extras, e.g. doge=YOUR_DOGE_ADDRESS)
        Weight             60 / 30 / 10 means 60%, 30%, 10% of the hashrate
   4. Point your miner at this PC:  stratum+tcp://<this PC's IP>:<port>
        SHA-256 miners  port 3350      Scrypt miners  port 3351      Kadena miners  port 3352
+       Equihash (Z15 / A9)  port 3353      Blake2b / Siacoin (HS5/HS6, S11)  port 3354
      The miner's own username is ignored. Each pool uses its own wallet from the dashboard.
      Any username and password (like  rig1  and  x ) work on the miner.
   The program starts with Windows if you leave that box ticked, and runs quietly in the background.
@@ -31,6 +32,8 @@ DEV FEE: 2%  (openly disclosed)
     SHA-256  ->  shed-p00l BCH PROP
     Scrypt   ->  shed-p00l LTC + DOGE PROP
     Kadena   ->  no dev fee
+    Equihash ->  no dev fee
+    Blake2b  ->  no dev fee
   It is shown in the installer, in the dashboard footer and on every profile, and in this file. Dev fee
   shares are not counted in your pool split or in your best-share / block stats. If the dev pool can't be
   reached, your miner stays on your own pools (it never stalls).
@@ -39,7 +42,7 @@ BEST SHARES AND BLOCKS FOUND
   The dashboard shows the best share difficulty (all time and since the program started) and blocks
   found, for each pool, each profile and overall. A "block" is counted when an accepted share is at or
   above the network difficulty, read from the pool's job (nbits). The list shows time, pool, worker and
-  share difficulty. SHA-256 and Scrypt only (Kadena shows share counts, not difficulty). On merge-mined
+  share difficulty. This works for SHA-256, Scrypt, Kadena, Equihash and Blake2b. On merge-mined
   coins (like DOGE with LTC) only the main coin's network difficulty is checked. These stats are kept in
   your data folder and survive restarts and updates.
 
