@@ -25,8 +25,8 @@ It is a Windows 10 / 11 one-click installer for a stratum split proxy, with a B0
    | SHA-256 | **3350** |
    | Scrypt | **3351** |
    | Kadena | 3352 |
-   | Equihash (Z15 / Z15J / Z15 Pro) | 3353 |
-   | Blake2b (HS5 / HS6, Siacoin) | 3354 |
+   | Equihash (Z15 / Z15J / Z15 Pro, Innosilicon A9 / A9+ / A9++) | 3353 |
+   | Blake2b (Goldshell HS5 / HS6, Innosilicon S11, Siacoin) | 3354 |
 
    Example: `stratum+tcp://<this PC's IP>:3350`
 

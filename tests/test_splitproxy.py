@@ -264,6 +264,8 @@ class DashboardAssetTests(unittest.TestCase):
             self.assertIn(needle, html)
         self.assertIn("Equihash", html)
         self.assertIn("Blake2b", html)
+        self.assertIn("A9", html)
+        self.assertIn("S11", html)
 
     def test_dashboard_js_syntax(self):
         with open(os.path.join(ROOT, "dashboard.html"), encoding="utf-8") as f:
@@ -282,6 +284,7 @@ class DashboardAssetTests(unittest.TestCase):
 class FakePool:
     def __init__(self, family):
         self.family = family
+        self.mode = "default"
         self.server = None
         self.port = None
         self.shares = []
@@ -318,11 +321,22 @@ class FakePool:
                 elif method == "mining.authorize":
                     await self._send(writer, {"id": mid, "result": True, "error": None})
                     if self.family == "sia":
-                        await self._send(writer, {"id": None, "method": "mining.set_difficulty", "params": [1]})
-                        await self._send(writer, {"id": None, "method": "mining.notify", "params": sia_job()})
+                        if self.mode == "sia-target":
+                            await self._send(writer, {"id": None, "method": "mining.set_target",
+                                                      "params": ["00000000ffff" + "00" * 26]})
+                            job = sia_job()
+                            job[5] = ""  # SiaMining leaves version empty
+                            job[7] = "01020304"  # short ntime some stacks still send
+                            await self._send(writer, {"id": None, "method": "mining.notify", "params": job})
+                        else:
+                            await self._send(writer, {"id": None, "method": "mining.set_difficulty", "params": [1]})
+                            await self._send(writer, {"id": None, "method": "mining.notify", "params": sia_job()})
                     else:
                         target = "00" * 8 + "ff" * 24
-                        await self._send(writer, {"id": None, "method": "mining.set_target", "params": [target]})
+                        if self.mode == "diff-only":
+                            await self._send(writer, {"id": None, "method": "mining.set_difficulty", "params": [8]})
+                        else:
+                            await self._send(writer, {"id": None, "method": "mining.set_target", "params": [target]})
                         if self.family == "kda":
                             await self._send(writer, {"id": None, "method": "mining.notify",
                                                       "params": ["kjob", kda_header(), True]})
@@ -417,7 +431,7 @@ class StratumIntegrationTests(unittest.IsolatedAsyncioTestCase):
         return pr, cfg
 
     async def test_kadena_stratum_and_stats(self):
-        pr, cfg = await self._boot("kadena", "kda", 23352)
+        pr, cfg = await self._boot("kadena", "kda", 24352)
         got, reply = await _miner_session(cfg["listen_port"], ["ka3", None],
                                           ["rig1", "job", "0011223344"])
         self.assertIsNotNone(got["sub"])
@@ -434,7 +448,7 @@ class StratumIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("hashrate_10m_text", st["pools"][0])
 
     async def test_equihash_stratum_and_stats(self):
-        pr, cfg = await self._boot("equihash", "zec", 23353)
+        pr, cfg = await self._boot("equihash", "zec", 24353)
         sol = "fd4005" + "11" * 32
         got, reply = await _miner_session(cfg["listen_port"], ["z15", None],
                                           ["rig1", "job", "01020304", "11" * 28, sol])
@@ -450,12 +464,12 @@ class StratumIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(view["shares_all"], 1)
         self.assertIsNotNone(view["best_all"])
         st = pr.status()
-        self.assertEqual(st["algo_label"], "Equihash (Zcash)")
+        self.assertEqual(st["algo_label"], "Equihash (Zcash: Z15 / A9)")
         self.assertEqual(st["devfee"]["pct"], 0)
         self.assertIn("best_all", st["pools"][0]["stats"])
 
     async def test_blake2b_stratum_and_stats(self):
-        pr, cfg = await self._boot("blake2b", "sia", 23354)
+        pr, cfg = await self._boot("blake2b", "sia", 24354)
         got, reply = await _miner_session(
             cfg["listen_port"], ["intminer"],
             ["rig1", "job", "0011223344556677", "0102030405060708", "1112131415161718"])
@@ -472,6 +486,165 @@ class StratumIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st["algo"], "blake2b")
         self.assertEqual(st["devfee"]["pct"], 0)
         self.assertTrue(st["total_hashrate_10m_text"])
+
+
+class InnosiliconDialectTests(unittest.TestCase):
+    def test_equihash_solution_prefix_and_case(self):
+        raw = "11" * 1344
+        prefixed = sp.zec_solution_bytes(raw)
+        self.assertEqual(prefixed[:3], bytes.fromhex("fd4005"))
+        self.assertEqual(len(prefixed), 1347)
+        self.assertEqual(sp.zec_solution_bytes("FD4005" + raw.upper()), prefixed)
+        job = zec_job()
+        nonce = "11" * 32
+        self.assertEqual(sp.zec_share_diff(job, nonce, raw),
+                         sp.zec_share_diff(job, nonce.upper(), "fd4005" + raw))
+
+    def test_equihash_submit_field_swap(self):
+        ntime, n2, sol = sp.zec_split_submit(
+            ["rig", "job", "aa" * 28, "01020304", "fd4005" + "11" * 8], 56, "01020304")
+        self.assertEqual(ntime, "01020304")
+        self.assertEqual(n2, "aa" * 28)
+        self.assertTrue(sol.startswith("fd4005"))
+
+    def test_subscribe_result_variants(self):
+        self.assertEqual(sp.parse_subscribe_result("zec", [None, "AABBCCDD"]), ("aabbccdd", 28))
+        self.assertEqual(sp.parse_subscribe_result("zec", [[["mining.notify", "x"]], "aabbccdd", 28]),
+                         ("aabbccdd", 28))
+        self.assertEqual(sp.parse_subscribe_result("zec", ["aabbccdd", None]), ("aabbccdd", 28))
+        self.assertEqual(sp.parse_subscribe_result("sia", [[["mining.notify", "x"]], "AABBCCDD", 8]),
+                         ("aabbccdd", 8))
+        self.assertEqual(sp.parse_subscribe_result("sia", ["aabbccdd", 8]), ("aabbccdd", 8))
+
+    def test_sia_mining_notify_and_merkle_order(self):
+        job = sp.normalize_sia_job([
+            "bf", "aa" * 32, "bb" * 80, "0000000000000000",
+            ["11" * 32], "", "1a08645a", "58258e57", False])
+        self.assertEqual(job[5], "00000000")
+        self.assertEqual(job[7], "58258e5700000000")
+        root = sp.sia_work_root(job[2], "aabbccdd", "0011223344556677", job[3], job[4])
+        leaf = bytes.fromhex(job[2] + "aabbccdd" + "0011223344556677" + job[3])
+        first = sp.blake2b_256(b"\x00" + leaf)
+        expect = sp.blake2b_256(b"\x01" + bytes.fromhex("11" * 32) + first)
+        self.assertEqual(root, expect)
+
+    def test_sia_submit_swap_and_short_ntime(self):
+        en2, ntime, nonce = sp.sia_split_submit(
+            ["rig", "job", "0011223344556677", "1112131415161718", "0102030405060708"],
+            "0102030405060708")
+        self.assertEqual(ntime, "0102030405060708")
+        self.assertEqual(nonce, "1112131415161718")
+        en2, ntime, nonce = sp.sia_split_submit(
+            ["rig", "job", "0011223344556677", "01020304", "1112131415161718"])
+        self.assertEqual(ntime, "0102030400000000")
+
+    def test_difficulty_target_roundtrip(self):
+        tgt = sp.diff_to_target_hex("equihash", 16)
+        self.assertEqual(len(tgt), 64)
+        self.assertAlmostEqual(sp.target_to_diff("equihash", tgt), 16, places=4)
+        tgt = sp.diff_to_target_hex("blake2b", 1024)
+        self.assertAlmostEqual(sp.target_to_diff("blake2b", tgt), 1024, places=2)
+
+
+class InnosiliconStratumTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.app = sp.App()
+        self.app.cfg = sp.default_config()
+        self.app.stats = sp.Stats()
+        self.pool = None
+        self.pr = None
+
+    async def asyncTearDown(self):
+        if self.pr:
+            await self.pr.stop()
+        if self.pool:
+            await self.pool.stop()
+
+    async def _boot(self, algo, family, port, pool_mode):
+        self.pool = FakePool(family)
+        self.pool.mode = pool_mode
+        await self.pool.start()
+        cfg = next(p for p in self.app.cfg["profiles"] if p["algo"] == algo)
+        cfg["listen_port"] = port
+        cfg["pools"] = [{"id": "p1", "name": "Fake", "host": "127.0.0.1", "port": self.pool.port,
+                         "user": "wallet", "password": "x", "weight": 10, "enabled": True}]
+        self.pr = sp.Profile(self.app, cfg)
+        self.app.profiles[cfg["id"]] = self.pr
+        await self.pr.start()
+        await asyncio.sleep(0.3)
+        return cfg
+
+    async def test_a9_equihash_subscribe_xnsub_and_raw_solution(self):
+        cfg = await self._boot("equihash", "zec", 24363, "diff-only")
+        reader, writer = await asyncio.open_connection("127.0.0.1", cfg["listen_port"])
+        # A9 / cgminer style: user agent plus ZIP-301 host/port, then xnsub and ping.
+        for msg in (
+            {"id": 1, "method": "mining.subscribe",
+             "params": ["cgminer/4.9.0", None, "127.0.0.1", cfg["listen_port"]]},
+            {"id": 2, "method": "mining.extranonce.subscribe", "params": []},
+            {"id": 3, "method": "mining.authorize", "params": ["a9.rig", "x"]},
+            {"id": 4, "method": "mining.ping", "params": []},
+        ):
+            writer.write((json.dumps(msg) + "\n").encode())
+        await writer.drain()
+        notes, sub, ping = [], None, None
+        deadline = asyncio.get_event_loop().time() + 6
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                msg = await _read_json(reader, 1)
+            except asyncio.TimeoutError:
+                if sub and any(n.get("method") == "mining.notify" for n in notes) and ping:
+                    break
+                continue
+            except json.JSONDecodeError:
+                break
+            if msg.get("id") == 1:
+                sub = msg
+            elif msg.get("id") == 4:
+                ping = msg
+            else:
+                notes.append(msg)
+        self.assertEqual(sub["result"][1], "aabbccdd")
+        self.assertEqual(ping["result"], "pong")
+        methods = {n.get("method") for n in notes}
+        self.assertIn("mining.set_target", methods)  # pool sent only set_difficulty
+        notify = next(n for n in notes if n.get("method") == "mining.notify")
+        raw_sol = ("AB" * 1344)  # uppercase raw solution, no compact-size prefix
+        writer.write((json.dumps({"id": 5, "method": "mining.submit",
+                                  "params": ["a9.rig", notify["params"][0], "01020304",
+                                             "11" * 28, raw_sol]}) + "\n").encode())
+        await writer.drain()
+        reply = None
+        deadline = asyncio.get_event_loop().time() + 5
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                msg = await _read_json(reader, 1)
+            except asyncio.TimeoutError:
+                continue
+            if msg.get("id") == 5:
+                reply = msg
+                break
+        writer.close()
+        self.assertEqual(reply["result"], True)
+        self.assertIsNotNone(self.app.stats.view("profiles", "equihash")["best_all"])
+        self.assertTrue(self.pool.shares)
+        self.assertTrue(self.pool.shares[0][4].startswith("fd4005"))
+
+    async def test_s11_siamining_notify_and_target_only_pool(self):
+        cfg = await self._boot("blake2b", "sia", 24364, "sia-target")
+        got, reply = await _miner_session(
+            cfg["listen_port"], ["sgminer/4.4.2", None],
+            ["s11.rig", "job", "0011223344556677", "0102030405060708", "1112131415161718"])
+        self.assertEqual(got["sub"]["result"][1], "aabbccdd")
+        self.assertEqual(got["sub"]["result"][2], 8)
+        methods = {n.get("method") for n in got["notes"]}
+        self.assertIn("mining.set_difficulty", methods)  # derived from pool set_target
+        notify = next(n for n in got["notes"] if n.get("method") == "mining.notify")
+        self.assertEqual(len(notify["params"]), 9)
+        self.assertEqual(len(notify["params"][7]), 16)
+        self.assertEqual(notify["params"][5], "00000000")
+        self.assertEqual(reply["result"], True)
+        self.assertIsNotNone(self.app.stats.view("profiles", "blake2b")["best_all"])
 
 
 class StatusApiShapeTests(unittest.TestCase):

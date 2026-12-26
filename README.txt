@@ -18,7 +18,7 @@ INSTALL
        Weight             60 / 30 / 10 means 60%, 30%, 10% of the hashrate
   4. Point your miner at this PC:  stratum+tcp://<this PC's IP>:<port>
        SHA-256 miners  port 3350      Scrypt miners  port 3351      Kadena miners  port 3352
-       Equihash (Z15)  port 3353      Blake2b / Siacoin (HS5/HS6)  port 3354
+       Equihash (Z15 / A9)  port 3353      Blake2b / Siacoin (HS5/HS6, S11)  port 3354
      The miner's own username is ignored. Each pool uses its own wallet from the dashboard.
      Any username and password (like  rig1  and  x ) work on the miner.
   The program starts with Windows if you leave that box ticked, and runs quietly in the background.

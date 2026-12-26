@@ -18,8 +18,9 @@ Algorithms (see ALGOS):
   sha256   - Bitcoin-style stratum, mining.configure version rolling (ASICBoost)
   scrypt   - Bitcoin-style stratum (LTC/DOGE)
   kadena   - Kadena stratum (Blake2s: Goldshell KD, Antminer KA3)
-  equihash - Zcash-style stratum ZIP-301 (Equihash 200,9: Antminer Z15 / Z15J / Z15 Pro)
-  blake2b  - Siacoin / Blake2b-Sia stratum (Goldshell HS5 / HS6)
+  equihash - Zcash-style stratum ZIP-301 (Equihash 200,9: Antminer Z15 / Z15J / Z15 Pro,
+             Innosilicon A9 / A9+ / A9++ ZMaster)
+  blake2b  - Siacoin / Blake2b-Sia stratum (Goldshell HS5 / HS6, Innosilicon S11 SiaMaster)
 Adding another algorithm = add an ALGOS entry and, if its stratum dialect is new,
 a "family" handler next to the "btc", "kda", "zec" and "sia" ones below.
 
@@ -113,10 +114,10 @@ ALGOS = {
     "kadena": {"family": "kda", "label": "Kadena (Blake2s)", "diff1": 2**256,
                "hashes_per_diff": 2**32, "vroll": False, "hash": blake2s_256, "slice": 1800,
                "drop_cooldown": 180},
-    "equihash": {"family": "zec", "label": "Equihash (Zcash)", "diff1": 0x7ffff << 208,
+    "equihash": {"family": "zec", "label": "Equihash (Zcash: Z15 / A9)", "diff1": 0x7ffff << 208,
                  "hashes_per_diff": 2**32, "vroll": False, "hash": sha256d, "slice": 120,
                  "drop_cooldown": 180},
-    "blake2b": {"family": "sia", "label": "Blake2b (Siacoin)", "diff1": 2**256,
+    "blake2b": {"family": "sia", "label": "Blake2b (Siacoin: HS5 / S11)", "diff1": 2**256,
                 "hashes_per_diff": 2**32, "vroll": False, "hash": blake2b_256, "slice": 60,
                 "drop_cooldown": 120},
 }
@@ -179,48 +180,94 @@ def kda_network_diff(header_hex):
     tv = int.from_bytes(header[158:190], "little")
     return ALGOS["kadena"]["diff1"] / tv if tv > 0 else None
 
+def hex_norm(h):
+    return str(h or "").strip().lower()
+
+def compact_size(n):
+    if n < 0xfd:
+        return bytes([n])
+    if n <= 0xffff:
+        return b"\xfd" + n.to_bytes(2, "little")
+    if n <= 0xffffffff:
+        return b"\xfe" + n.to_bytes(4, "little")
+    return b"\xff" + n.to_bytes(8, "little")
+
+def zec_solution_bytes(solution_hex):
+    """Equihash solution as hashed in the block header (compactSize + solution).
+
+    ZIP-301 and Innosilicon A9 / Antminer Z15 send the compact-size prefix
+    (fd4005 for 200,9). Some stacks send the raw 1344-byte solution; add the
+    prefix so the SHA256d matches the pool.
+    """
+    raw = bytes.fromhex(hex_norm(solution_hex))
+    if not raw:
+        raise ValueError("empty equihash solution")
+    # Already prefixed: compactSize 0xfd + 2-byte length, or a short 1-byte size.
+    if raw[0] == 0xfd and len(raw) >= 3:
+        n = int.from_bytes(raw[1:3], "little")
+        if n and len(raw) == 3 + n:
+            return raw
+    if raw[0] < 0xfd and len(raw) == 1 + raw[0]:
+        return raw
+    return compact_size(len(raw)) + raw
+
 def zec_header(job_params, nonce_hex):
     """140-byte Zcash header from a ZIP-301 mining.notify job plus the full nonce."""
     _jid, version, prevhash, merkleroot, reserved, ntime, nbits = job_params[:7]
-    nonce = bytes.fromhex(nonce_hex)
+    nonce = bytes.fromhex(hex_norm(nonce_hex))
     if len(nonce) != 32:
         raise ValueError("equihash nonce size")
-    return (bytes.fromhex(version) + bytes.fromhex(prevhash) + bytes.fromhex(merkleroot) +
-            bytes.fromhex(reserved) + bytes.fromhex(ntime) + bytes.fromhex(nbits) + nonce)
+    return (bytes.fromhex(hex_norm(version)) + bytes.fromhex(hex_norm(prevhash)) +
+            bytes.fromhex(hex_norm(merkleroot)) + bytes.fromhex(hex_norm(reserved)) +
+            bytes.fromhex(hex_norm(ntime)) + bytes.fromhex(hex_norm(nbits)) + nonce)
 
 def zec_share_diff(job_params, nonce_hex, solution_hex):
     """Share difficulty: SHA256d(header || solution), little-endian, Zcash diff-1."""
     header = zec_header(job_params, nonce_hex)
-    sol = bytes.fromhex(solution_hex)
+    sol = zec_solution_bytes(solution_hex)
     hv = int.from_bytes(sha256d(header + sol), "little")
     return ALGOS["equihash"]["diff1"] / max(hv, 1)
 
+def zec_split_submit(params, nonce2_hex_len, job_ntime=None):
+    """Return (ntime, nonce2, solution) from a miner submit, tolerating field swaps."""
+    if len(params) < 5:
+        raise ValueError("short equihash submit")
+    a, b, sol = hex_norm(params[2]), hex_norm(params[3]), params[4]
+    # Standard ZIP-301: ntime (8 hex), nonce2, solution.
+    if len(a) == 8 and (not nonce2_hex_len or len(b) == nonce2_hex_len):
+        return a, b, sol
+    # Some cgminer builds have been seen swapping ntime and nonce2.
+    if len(b) == 8 and (not nonce2_hex_len or len(a) == nonce2_hex_len):
+        return b, a, sol
+    if job_ntime and hex_norm(job_ntime) == b and len(a) != 8:
+        return b, a, sol
+    return a, b, sol
+
 def sia_work_root(coinb1, en1, en2, coinb2, merkle):
-    """Sia / Blake2b-Sia merkle root. ASIC dialect: coinb1 is 39 bytes, merkle empty."""
-    leaf = bytes.fromhex(coinb1 + en1 + en2 + (coinb2 or ""))
-    if merkle:
-        root = blake2b_256(b"\x00" + leaf)
-        for h in merkle:
-            root = blake2b_256(b"\x01" + root + bytes.fromhex(h))
-        return root
-    # Goldshell HS5/HS6 ASIC dialect: work root = BLAKE2b-256(0x00 || coinb1 || extranonce)
-    if coinb1 and len(bytes.fromhex(coinb1)) == 39 and not coinb2:
-        return blake2b_256(b"\x00" + leaf)
-    return blake2b_256(leaf)
+    """Sia merkle root: BLAKE2b(0x00||coinb1||en1||en2||coinb2), then 0x01||branch||root.
+
+    Matches SiaMining/Stratum and Innosilicon S11 / Goldshell HS5 firmware.
+    Empty merkle + 39-byte coinb1 is the ASIC dialect; classic pools add branches.
+    """
+    leaf = bytes.fromhex(hex_norm(coinb1) + hex_norm(en1) + hex_norm(en2) + hex_norm(coinb2 or ""))
+    root = blake2b_256(b"\x00" + leaf)
+    for h in merkle or []:
+        root = blake2b_256(b"\x01" + bytes.fromhex(hex_norm(h)) + root)
+    return root
 
 def sia_header(job_params, en1, en2, ntime, nonce):
     """80-byte Sia header: prevhash || nonce(8) || ntime(8) || merkle root."""
     _jid, prevhash, coinb1, coinb2, merkle = job_params[:5]
     root = sia_work_root(coinb1, en1, en2, coinb2, merkle or [])
-    nt = bytes.fromhex(ntime)
-    nn = bytes.fromhex(nonce)
+    nt = bytes.fromhex(hex_norm(ntime))
+    nn = bytes.fromhex(hex_norm(nonce))
     if len(nt) == 4:
         nt = nt + b"\x00" * 4
     if len(nn) == 4:
         nn = nn + b"\x00" * 4
     if len(nt) != 8 or len(nn) != 8:
         raise ValueError("sia ntime/nonce size")
-    return bytes.fromhex(prevhash) + nn + nt + root
+    return bytes.fromhex(hex_norm(prevhash)) + nn + nt + root
 
 def sia_share_diff(job_params, en1, en2, ntime, nonce):
     """Share difficulty from Blake2b-256 of the 80-byte header (big-endian, Sia convention)."""
@@ -234,6 +281,97 @@ def target_share_diff(algo, target_hex):
 
 def reconnect_family(family):
     return family in RECONNECT_FAMILIES
+
+def diff_to_target_hex(algo, difficulty):
+    """256-bit big-endian target for a stratum difficulty."""
+    d = float(difficulty) if difficulty else 0.0
+    if d <= 0:
+        return None
+    # SiaMining Stratum difficulty 1 is the Bitcoin target; Equihash uses ALGOS diff1.
+    one = (0xffff << 208) if algo == "blake2b" else ALGOS[algo]["diff1"]
+    t = int(one / d)
+    t = max(1, min(t, 2**256 - 1))
+    return "%064x" % t
+
+def target_to_diff(algo, target_hex):
+    t = int(hex_norm(target_hex), 16)
+    if t <= 0:
+        return None
+    one = (0xffff << 208) if algo == "blake2b" else ALGOS[algo]["diff1"]
+    return one / t
+
+def parse_subscribe_result(family, res):
+    """Read nonce1 / extranonce2 size from ZIP-301, Bitcoin-style, or short pool replies."""
+    if not isinstance(res, (list, tuple)) or not res:
+        raise ConnectionError("subscribe failed: empty result")
+    en1, en2 = "", None
+    if family == "zec":
+        # ZIP-301 [session, nonce1]; some pools send Bitcoin-style [subs, nonce1, n2];
+        # older Slush Zcash used [nonce1, session].
+        if len(res) >= 3 and res[1] and res[2] is not None:
+            en1, en2 = str(res[1]), int(res[2])
+        elif len(res) >= 2 and res[1]:
+            en1 = str(res[1])
+        elif res[0] and isinstance(res[0], str) and all(c in "0123456789abcdefABCDEF" for c in res[0]):
+            en1 = str(res[0])
+        n1 = len(en1) // 2
+        if n1 < 1 or n1 >= 32:
+            raise ConnectionError(f"bad equihash nonce1 length {n1}")
+        en2 = 32 - n1 if en2 is None else en2
+        return en1.lower(), int(en2)
+    # Bitcoin / Sia: [subs, en1, en2size] or [en1, en2size]
+    if len(res) >= 3 and res[1] is not None and res[2] is not None:
+        en1, en2 = str(res[1] or ""), int(res[2])
+    elif len(res) >= 2 and isinstance(res[0], str) and not isinstance(res[0], list):
+        en1, en2 = str(res[0]), int(res[1])
+    else:
+        raise ConnectionError(f"subscribe failed: {res!r}")
+    return en1.lower(), int(en2)
+
+def normalize_sia_job(params):
+    """Canonical 9-field Sia/Blake2b notify from common pool layouts."""
+    p = list(params or [])
+    if len(p) >= 9:
+        job = p[:9]
+    elif len(p) == 8 and isinstance(p[7], bool):
+        # missing ntime
+        job = p[:7] + ["0000000000000000", p[7]]
+    elif len(p) >= 4 and isinstance(p[2], str) and len(p[2]) == 64 and not isinstance(p[3], str):
+        # rare [job, prevhash, merkle_root, clean] GPU layout: expose root as coinb1
+        job = [p[0], p[1], p[2], "", [], "", "", "0000000000000000", bool(p[3]) if len(p) > 3 else True]
+    else:
+        while len(p) < 9:
+            p.append("" if len(p) != 4 else [])
+        job = p[:9]
+    if not isinstance(job[4], list):
+        job[4] = []
+    if job[5] in ("", None):
+        job[5] = "00000000"   # SiaMining leaves version empty; S11/cgminer want 8 hex chars
+    ntime = hex_norm(job[7] if not isinstance(job[7], bool) else "")
+    if isinstance(job[7], bool):
+        job[8] = job[7]
+        ntime = "0000000000000000"
+    if len(ntime) == 8:
+        ntime = ntime + "00000000"
+    if len(ntime) != 16:
+        ntime = (ntime + "0" * 16)[:16]
+    job[7] = ntime
+    job[8] = bool(job[8])
+    return job
+
+def sia_split_submit(params, job_ntime=None):
+    """Return (en2, ntime, nonce). Accept swapped ntime/nonce from some Sia stacks."""
+    if len(params) < 5:
+        raise ValueError("short sia submit")
+    en2, a, b = params[2], hex_norm(params[3]), hex_norm(params[4])
+    jt = hex_norm(job_ntime) if job_ntime else ""
+    if jt and a != jt and b == jt:
+        return en2, b, a
+    if len(a) == 8 and len(b) == 16:
+        return en2, a + "00000000", b
+    if len(a) == 16 and len(b) == 8:
+        return en2, a, b + "00000000"
+    return en2, a, b
 
 def fmt_rate(hs):
     if hs is None:
@@ -580,8 +718,12 @@ class Upstream:
         self.state = "stopped"
 
     def usable(self):
-        return (self.state == "ready" and self.job is not None and
-                (self.diff is not None or self.target is not None) and now() >= self.unhealthy_until)
+        if self.state != "ready" or self.job is None or now() < self.unhealthy_until:
+            return False
+        if self.diff is not None or self.target is not None:
+            return True
+        # Some Sia / Equihash pools send the job before (or without) set_difficulty / set_target.
+        return self.family in ("sia", "zec")
 
     def hashrate(self, window=600):
         t = now()
@@ -711,16 +853,7 @@ class Upstream:
             res, err = await self.request("mining.subscribe", [agent, None], timeout=15)
         if err or not res:
             raise ConnectionError(f"subscribe failed: {err}")
-        if self.family == "zec":
-            # ZIP-301: [session_id, nonce1]
-            self.en1 = (res[1] if len(res) > 1 else res[0]) or ""
-            n1 = len(self.en1) // 2
-            if n1 < 1 or n1 >= 32:
-                raise ConnectionError(f"bad equihash nonce1 length {n1}")
-            self.en2size = 32 - n1
-        else:
-            self.en1 = res[1] or ""
-            self.en2size = int(res[2])
+        self.en1, self.en2size = parse_subscribe_result(self.family, res)
         res, err = await self.request("mining.authorize", [self.cfg["user"], self.cfg.get("password", "x")], timeout=15)
         if not res:
             raise ConnectionError(f"login refused by pool: {err}")
@@ -753,14 +886,20 @@ class Upstream:
 
     async def _on_method(self, method, params, mid):
         if method == "mining.notify":
-            self.job = list(params)
+            job = normalize_sia_job(params) if self.family == "sia" else list(params)
+            self.job = job
             self.last_job_time = now()
-            self.profile.on_upstream_job(self, bool(params[-1]) if params else False)
+            clean = bool(job[-1]) if job and isinstance(job[-1], (bool, int)) else False
+            self.profile.on_upstream_job(self, clean)
         elif method == "mining.set_difficulty":
             self.diff = float(params[0])
+            if not self.target:
+                self.target = diff_to_target_hex(self.algo, self.diff)
             self.profile.on_upstream_diff(self)
         elif method == "mining.set_target":
-            self.target = params[0]
+            self.target = hex_norm(params[0])
+            if self.diff is None:
+                self.diff = target_to_diff(self.algo, self.target)
             self.profile.on_upstream_diff(self)
         elif method == "mining.set_extranonce":
             self.en1 = params[0]
@@ -1019,6 +1158,10 @@ class Session:
         elif method in ("mining.extranonce.subscribe", "mining.suggest_difficulty", "mining.suggest_target",
                         "mining.multi_version"):
             self.send({"id": mid, "result": True, "error": None})
+        elif method == "mining.ping":
+            self.send({"id": mid, "result": "pong", "error": None})
+        elif method == "client.get_version":
+            self.send({"id": mid, "result": f"shedminers-splitproxy/{VERSION}", "error": None})
         elif mid is not None:
             self.send({"id": mid, "result": None, "error": [20, "Not supported", None]})
 
@@ -1074,16 +1217,42 @@ class Session:
         up = self.up
         if not up:
             return
-        if self.family in ("btc", "sia") and up.diff is not None:
+        # Equihash (A9 / Z15) wants set_target. Sia ASICs (S11 / HS5) want set_difficulty.
+        # Pools may send either, so derive the missing one and push what this miner family uses.
+        if self.family == "sia":
             d = up.diff
-            d = int(round(d)) if abs(d - round(d)) < 1e-6 else float(round(float(d), 4))
-            if d != self.sent_diff:
-                self.sent_diff = d
+            if d is None and up.target:
+                d = target_to_diff(self.algo, up.target)
+            sent = False
+            if d is not None:
+                d = int(round(d)) if abs(d - round(d)) < 1e-6 else float(round(float(d), 4))
+                if d != self.sent_diff:
+                    self.sent_diff = d
+                    self.send({"id": None, "method": "mining.set_difficulty", "params": [d]})
+                    sent = True
+            if up.target and (sent or self.sent_diff is None):
+                self.send({"id": None, "method": "mining.set_target", "params": [up.target]})
+            return
+        if self.family == "zec":
+            tgt = up.target or (diff_to_target_hex(self.algo, up.diff) if up.diff is not None else None)
+            sent = False
+            if tgt and tgt != self.sent_diff:
+                self.sent_diff = tgt
+                self.send({"id": None, "method": "mining.set_target", "params": [tgt]})
+                sent = True
+            if up.diff is not None and sent:
+                d = up.diff
+                d = int(round(d)) if abs(d - round(d)) < 1e-6 else float(round(float(d), 4))
                 self.send({"id": None, "method": "mining.set_difficulty", "params": [d]})
+            return
+        if self.family == "btc":
+            if up.diff is not None:
+                d = up.diff
+                d = int(round(d)) if abs(d - round(d)) < 1e-6 else float(round(float(d), 4))
+                if d != self.sent_diff:
+                    self.sent_diff = d
+                    self.send({"id": None, "method": "mining.set_difficulty", "params": [d]})
         elif up.target and up.target != self.sent_diff:
-            self.sent_diff = up.target
-            self.send({"id": None, "method": "mining.set_target", "params": [up.target]})
-        elif self.family == "sia" and up.target and up.target != self.sent_diff:
             self.sent_diff = up.target
             self.send({"id": None, "method": "mining.set_target", "params": [up.target]})
 
@@ -1105,16 +1274,18 @@ class Session:
             out = [jid, p[1], p[2] + up.en1 + j.pad, p[3], p[4], p[5], p[6], p[7],
                    bool(clean or (p[8] if len(p) > 8 else False))]
         elif self.family == "sia":
-            # Keep the pool job intact; the miner already has pool_en1 + our prefix as extranonce1.
             j.pad = ""
-            ntime = p[7] if len(p) > 7 else "0000000000000000"
-            out = [jid, p[1], p[2], p[3] if len(p) > 3 else "", p[4] if len(p) > 4 else [],
-                   p[5] if len(p) > 5 else "00000000", p[6] if len(p) > 6 else "00000000",
-                   ntime, bool(clean or (p[8] if len(p) > 8 else False))]
+            job = normalize_sia_job(p)
+            j.params = job
+            out = [jid, job[1], job[2], job[3], job[4], job[5], job[6], job[7],
+                   bool(clean or job[8])]
         elif self.family == "zec":
             j.pad = ""
+            fields = list(p[1:7])
+            while len(fields) < 6:
+                fields.append("00" * (4 if len(fields) in (0, 4, 5) else 32))
             clean_f = bool(clean or (p[7] if len(p) > 7 else False))
-            out = [jid] + list(p[1:7]) + [clean_f]
+            out = [jid] + [hex_norm(x) if isinstance(x, str) else x for x in fields] + [clean_f]
         else:
             j.pad = ""
             out = [jid, p[1], bool(clean or (p[2] if len(p) > 2 else False))]
@@ -1191,7 +1362,12 @@ class Session:
             if len(params) < 5:
                 self.send({"id": mid, "result": None, "error": [20, "Bad submit", None]})
                 return
-            ntime, miner_n2, solution = params[2], params[3], params[4]
+            n2len = max(0, 64 - len(self.en1 or up.en1 or ""))
+            ntime, miner_n2, solution = zec_split_submit(params, n2len, j.params[5] if len(j.params) > 5 else None)
+            try:
+                solution = zec_solution_bytes(solution).hex()
+            except Exception:
+                solution = hex_norm(solution)
             up_n2 = miner_n2
             up_params = [up.cfg["user"], j.up_jid, ntime, up_n2, solution]
             work = kda_work_from_target(j.target) if j.target else (
@@ -1206,7 +1382,8 @@ class Session:
             if len(params) < 5:
                 self.send({"id": mid, "result": None, "error": [20, "Bad submit", None]})
                 return
-            miner_en2, ntime, nonce = params[2], params[3], params[4]
+            miner_en2, ntime, nonce = sia_split_submit(params, j.params[7] if len(j.params) > 7 else None)
+            miner_en2 = hex_norm(miner_en2)
             up_en2 = miner_en2
             up_params = [up.cfg["user"], j.up_jid, up_en2, ntime, nonce]
             if j.work_diff:
@@ -1643,7 +1820,8 @@ class Profile:
                 continue
             if t >= s.slice_end:
                 nu = self.pick(s)
-                if nu is None or nu is s.up:
+                same = nu is s.up or (nu is not None and s.up is not None and nu.id == s.up.id)
+                if nu is None or same:
                     s.slice_end = t + s.slice_len()
                 elif reconnect_family(self.family):
                     s.close("time slice over - reconnecting for the next pool")
