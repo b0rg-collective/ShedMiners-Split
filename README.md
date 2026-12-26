@@ -1,6 +1,6 @@
 # ShedMiners Split
 
-**Version 1.2.0** — by [b0rg_collective](https://github.com/b0rg-collective) — [shed-p00l.com](https://shed-p00l.com)
+**Version 1.2.1** — by [b0rg_collective](https://github.com/b0rg-collective) — [shed-p00l.com](https://shed-p00l.com)
 
 One miner, several pools. ShedMiners Split sits between your miners and your pools and shares each miner's hashrate between the pools by the weights you choose (for example 60% / 30% / 10%). It can also follow an on/off schedule.
 
@@ -89,7 +89,7 @@ chmod +x build-exe.sh
 ./build-exe.sh
 
 cd installer
-wine "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" shedminers-split.iss /DAppVer=1.2.0
+wine "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" shedminers-split.iss /DAppVer=1.2.1
 # installer/out/ShedMiners-Split-Setup.exe
 sha256sum out/ShedMiners-Split-Setup.exe
 ```

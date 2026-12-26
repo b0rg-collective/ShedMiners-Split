@@ -14,7 +14,7 @@
 #   wine <innosetup.exe>
 #
 # Then:  ./build-exe.sh
-# Then:  (cd installer && wine "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" shedminers-split.iss /DAppVer=1.2.0)
+# Then:  (cd installer && wine "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" shedminers-split.iss /DAppVer=1.2.1)
 # Output installer: installer/out/ShedMiners-Split-Setup.exe
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"

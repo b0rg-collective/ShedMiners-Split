@@ -27,8 +27,9 @@ a "family" handler next to the "btc", "kda", "zec" and "sia" ones below.
 How the split works
   * Miners connect to one local port per profile.
   * The proxy keeps ONE upstream connection per pool (shared by all miners of the profile).
-    Equihash and Blake2b miners also get a private pool connection so nonce / extranonce
-    sizes stay the same as the pool sent them.
+    Kadena miners get a private pass-through pool connection so subscribe, notify, target
+    and submit bytes stay exactly as the pool and miner sent them. Equihash and Blake2b
+    miners also get a private pool connection so nonce / extranonce sizes stay native.
   * Every miner gets its own 1-byte extranonce prefix carved out of each pool's extranonce2
     space, and the pool's extranonce1 is folded into coinbase1, so the miner never needs
     to be told about a pool change (works with any miner, no set_extranonce needed).
@@ -47,7 +48,7 @@ from collections import deque
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 APP_NAME = "ShedMiners Split"
 SITE = "https://shed-p00l.com"
 DEFAULT_UPDATE_URL = "https://shed-p00l.com/split/version.json"
@@ -171,6 +172,19 @@ def kda_share_diff(header_hex, nonce_hex):
     header = kda_header_with_nonce(header_hex, nonce_hex)
     hv = int.from_bytes(blake2s_256(header), "little")
     return ALGOS["kadena"]["diff1"] / max(hv, 1)
+
+def kda_full_nonce(en1, submitted, en2size=None):
+    """Compose the 8-byte Kadena nonce from a miner submit, for stats only.
+
+    Pools expect nonce2. Some miners send the already-combined nonce1+nonce2.
+    """
+    n = str(submitted or "").strip()
+    prefix = str(en1 or "").strip()
+    if len(n) == 16:
+        return n
+    if prefix and (en2size is None or len(n) == int(en2size) * 2 or not n.lower().startswith(prefix.lower())):
+        return prefix + n
+    return n
 
 def kda_network_diff(header_hex):
     """Network difficulty from the target field at header bytes 158-189 (LE)."""
@@ -318,7 +332,7 @@ def parse_subscribe_result(family, res):
         if n1 < 1 or n1 >= 32:
             raise ConnectionError(f"bad equihash nonce1 length {n1}")
         en2 = 32 - n1 if en2 is None else en2
-        return en1.lower(), int(en2)
+        return en1, int(en2)
     # Bitcoin / Sia: [subs, en1, en2size] or [en1, en2size]
     if len(res) >= 3 and res[1] is not None and res[2] is not None:
         en1, en2 = str(res[1] or ""), int(res[2])
@@ -326,7 +340,9 @@ def parse_subscribe_result(family, res):
         en1, en2 = str(res[0]), int(res[1])
     else:
         raise ConnectionError(f"subscribe failed: {res!r}")
-    return en1.lower(), int(en2)
+    # Keep the pool's original hex case. Lowercasing extranonce1 changes the bytes a
+    # miner hashes and is enough for SHA-256 / Scrypt / Sia pools to reject shares.
+    return en1, int(en2)
 
 def normalize_sia_job(params):
     """Canonical 9-field Sia/Blake2b notify from common pool layouts."""
@@ -1457,6 +1473,355 @@ class Session:
                 "slice_left_s": max(0, int(self.slice_end - now())) if self.up else None}
 
 # ----------------------------------------------------------------------------------------
+# Kadena pass-through session (family == "kda" only): one private pool connection per miner,
+# so the pool's extranonce1 / extranonce2 size, job ids, notify and submit fields reach the
+# other side untouched. Blake2s stats are computed from a copy of mining.notify; the bytes
+# forwarded between miner and pool are not rewritten.
+# ----------------------------------------------------------------------------------------
+class KdaSession:
+    def __init__(self, profile, reader, writer):
+        self.sid = "%08x" % (Session.seq & 0xffffffff)
+        Session.seq += 1
+        self.profile = profile
+        self.algo = profile.algo
+        self.family = "kda"
+        self.reader = reader
+        self.writer = writer
+        peer = writer.get_extra_info("peername") or ("?", 0)
+        self.peer = f"{peer[0]}:{peer[1]}"
+        self.worker = ""
+        self.prefix = None
+        self.en1 = ""
+        self.en2size = None
+        self.subscribed = False
+        self.authorized = False
+        self.up = None            # the Profile's Upstream object for the chosen pool (names, counters, status)
+        self.slice_end = 0
+        self.accepted = 0
+        self.rejected = 0
+        self.filtered = 0
+        self.window = deque()
+        self.connected = now()
+        self.no_pool_since = None
+        self.closed = False
+        self.close_why = ""
+        self.reconnect_s = None
+        self.priv_up = None
+        self.target = None
+        self.jobs = {}            # pool job id -> header hex, for Blake2s stats only
+        self.job_order = deque()
+        self.up_reader = None
+        self.up_writer = None
+        self.up_task = None
+        self.up_user = None
+        self.reqid = 1000
+        self.pending = {}         # our upstream id -> (kind, miner id, submit params or None)
+        self.held_auth = None     # authorize that arrived before subscribe
+        self.early = []           # pool notifications that arrived before the subscribe reply
+
+    # -- miner side ----------------------------------------------------------------------
+    def send(self, obj):
+        self.send_raw((json.dumps(obj) + "\n").encode())
+
+    def send_raw(self, data):
+        if self.closed:
+            return
+        try:
+            self.writer.write(data)
+        except Exception:
+            self.close("write failed")
+
+    def close(self, why=""):
+        if self.closed:
+            return
+        self.closed = True
+        self.close_why = why or self.close_why
+        probe = (not self.worker and not self.subscribed and not self.authorized)
+        (log.debug if probe else log.info)("[%s] miner %s (%s) disconnected: %s",
+                                          self.profile.id, self.worker or "?", self.peer, why)
+        for w in (self.writer, self.up_writer):
+            try:
+                if w:
+                    w.close()
+            except Exception:
+                pass
+        if self.up_task and self.up_task is not asyncio.current_task():
+            self.up_task.cancel()
+
+    async def run(self):
+        try:
+            while not self.closed:
+                line = await asyncio.wait_for(self.reader.readline(), 900)
+                if not line or len(line) > 65536:
+                    break
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                await self.handle(msg)
+                try:
+                    await self.writer.drain()
+                except Exception:
+                    break
+        except (asyncio.TimeoutError, ConnectionError, OSError):
+            pass
+        finally:
+            self.close("connection ended")
+            self.profile.session_gone(self)
+
+    def slice_len(self):
+        base = max(10, int(self.profile.cfg.get("slice_seconds") or ALGOS[self.algo]["slice"]))
+        # Slow reconnectors (KA3 ~30s) keep at least ~20x their reconnect time on each pool
+        # so the outage stays a few percent of hashing time, without changing pool weights.
+        if self.reconnect_s and self.reconnect_s > 5:
+            base = max(base, min(3600, int(self.reconnect_s * 20)))
+        return base
+
+    def compatible(self, up):
+        return up.usable()
+
+    def attach(self, up):
+        # only reached if the private connection was never opened; the miner reconnects and gets a pool
+        self.close("no pool connection - miner will reconnect")
+
+    def push_diff(self):
+        pass   # the private pool connection delivers set_target itself
+
+    def push_job(self, clean):
+        pass   # the private pool connection delivers notify itself
+
+    def cache_job(self, params):
+        if not params or len(params) < 2:
+            return
+        jid = str(params[0])
+        self.jobs[jid] = params[1]
+        self.job_order.append(jid)
+        while len(self.job_order) > 64:
+            self.jobs.pop(self.job_order.popleft(), None)
+
+    def share_stats(self, params):
+        """Blake2s share difficulty and network difficulty from a cached notify. Stats only."""
+        sd = net = None
+        try:
+            if not params or len(params) < 3:
+                return None, None
+            header = self.jobs.get(str(params[1]))
+            if not header:
+                return None, None
+            nonce = kda_full_nonce(self.en1, params[2], self.en2size)
+            sd = kda_share_diff(header, nonce)
+            net = kda_network_diff(header)
+        except Exception as e:
+            log.debug("kadena share diff error: %s", e)
+        return sd, net
+
+    async def up_send(self, obj):
+        if not self.up_writer:
+            raise ConnectionError("pool not connected")
+        self.up_writer.write((json.dumps(obj) + "\n").encode())
+        await self.up_writer.drain()
+
+    async def forward(self, kind, method, params, mid):
+        rid = self.reqid
+        self.reqid += 1
+        self.pending[rid] = (kind, mid, list(params) if kind == "submit" else None)
+        await self.up_send({"id": rid, "method": method, "params": params})
+
+    def pool_user(self):
+        base = self.up.cfg.get("user", "")
+        w = self.worker or ""
+        suffix = w.split(".", 1)[1] if "." in w else ""
+        return base + ("." + suffix if suffix else "")
+
+    async def open_pool(self):
+        up = self.profile.pick(self)
+        if up is None:
+            return False
+        self.up = up
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(up.cfg["host"], int(up.cfg["port"])), 10)
+        except Exception as e:
+            log.warning("[%s] Kadena miner %s: cannot reach %s: %s", self.profile.id, self.peer,
+                        up.cfg.get("name", up.id), e or e.__class__.__name__)
+            self.up = None
+            return False
+        self.up_reader, self.up_writer = reader, writer
+        sock = writer.get_extra_info("socket")
+        if sock:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.slice_end = now() + self.slice_len()
+        self.up_task = asyncio.ensure_future(self.up_loop())
+        log.info("[%s] Kadena miner %s -> %s (direct connection)", self.profile.id, self.peer, up.cfg.get("name", up.id))
+        return True
+
+    async def send_auth(self, msg):
+        params = list(msg.get("params") or [])
+        self.up_user = self.pool_user()
+        params = [self.up_user] + (params[1:] if len(params) > 1 else [self.up.cfg.get("password", "x")])
+        await self.forward("auth", "mining.authorize", params, msg.get("id"))
+
+    async def handle(self, msg):
+        mid = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params") or []
+        if method == "mining.subscribe":
+            if self.profile.is_idle_stop():
+                self.send({"id": mid, "result": None, "error": [20, "Hashing is off (schedule)", None]})
+                self.close("hashing is off")
+                return
+            await self.profile.wait_ready()
+            if self.up_writer is None and not await self.open_pool():
+                self.send({"id": mid, "result": None, "error": [20, "No pool available", None]})
+                self.close("no pool available")
+                return
+            try:
+                await self.forward("sub", "mining.subscribe", list(params), mid)
+            except Exception:
+                self.close("pool connection lost")
+        elif method == "mining.authorize":
+            self.worker = str(params[0]) if params else ""
+            log.info("[%s] miner %s connected from %s", self.profile.id, self.worker, self.peer)
+            self.reconnect_s = self.profile.note_reconnect(self)
+            if self.up_writer is None:
+                self.held_auth = msg
+                return
+            try:
+                await self.send_auth(msg)
+            except Exception:
+                self.close("pool connection lost")
+        elif method == "mining.submit":
+            if self.up_writer is None or not self.authorized:
+                self.rejected += 1
+                self.send({"id": mid, "result": None, "error": [24, "Unauthorized worker", None]})
+                return
+            p = list(params)
+            if p:
+                p[0] = self.up_user or self.pool_user()
+            log.info("[%s] Kadena share from %s forwarded to %s", self.profile.id, self.worker or self.peer,
+                     self.up.cfg.get("name", self.up.id))
+            try:
+                await self.forward("submit", "mining.submit", p, mid)
+            except Exception:
+                self.close("pool connection lost")
+        elif self.up_writer is not None:
+            # anything else the miner sends goes to its pool unchanged
+            try:
+                await self.up_send(msg)
+            except Exception:
+                self.close("pool connection lost")
+        elif mid is not None:
+            self.send({"id": mid, "result": True, "error": None})
+
+    # -- pool side -----------------------------------------------------------------------
+    async def up_loop(self):
+        try:
+            while not self.closed:
+                line = await self.up_reader.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(msg, dict):
+                    await self.from_pool(msg, line)
+        except asyncio.CancelledError:
+            return
+        except (ConnectionError, OSError):
+            pass
+        if not self.closed:
+            self.close("pool closed the connection - miner will reconnect")
+            self.profile.session_gone(self)
+
+    async def from_pool(self, msg, line):
+        mid = msg.get("id")
+        method = msg.get("method")
+        if method is None and isinstance(mid, str) and mid.isdigit() and int(mid) in self.pending:
+            mid = int(mid)
+        if method is None and mid in self.pending:
+            kind, miner_id, sub_params = self.pending.pop(mid)
+            if kind == "sub":
+                res = msg.get("result")
+                if msg.get("error") or not isinstance(res, list) or len(res) < 3:
+                    self.send({"id": miner_id, "result": None, "error": msg.get("error") or [20, "Subscribe failed", None]})
+                    self.close("pool refused subscribe")
+                    return
+                self.subscribed = True
+                self.en1 = str(res[1] or "")
+                try:
+                    self.en2size = int(res[2])
+                except Exception:
+                    self.en2size = None
+                out = dict(msg)
+                out["id"] = miner_id
+                self.send(out)          # pool's exact result: extranonce1 and extranonce2 size untouched
+                early, self.early = self.early, []
+                for raw in early:
+                    self.send_raw(raw)
+                if self.held_auth is not None:
+                    held, self.held_auth = self.held_auth, None
+                    await self.send_auth(held)
+            elif kind == "auth":
+                ok = bool(msg.get("result")) and not msg.get("error")
+                self.authorized = ok
+                out = dict(msg)
+                out["id"] = miner_id
+                self.send(out)
+                if not ok:
+                    log.warning("[%s] pool %s refused login for Kadena miner %s", self.profile.id,
+                                self.up.cfg.get("name", self.up.id), self.worker)
+            elif kind == "submit":
+                ok = bool(msg.get("result")) and not msg.get("error")
+                work = kda_work_from_target(self.target) if self.target else 0
+                self.up.record(ok, work)
+                if ok:
+                    self.accepted += 1
+                    self.window.append((now(), work))
+                    self.profile.add_work(self.up, work)
+                    sd, net = self.share_stats(sub_params)
+                    self.profile.app.stats.record(self.profile.id, self.profile.cfg.get("name", self.profile.id),
+                                                  self.up.id, self.up.cfg.get("name", self.up.id),
+                                                  self.worker or self.peer, sd, net, self.algo)
+                else:
+                    self.rejected += 1
+                    log.info("[%s] Kadena share from %s rejected by %s: %s", self.profile.id, self.worker or self.peer,
+                             self.up.cfg.get("name", self.up.id), msg.get("error"))
+                out = dict(msg)
+                out["id"] = miner_id
+                self.send(out)
+            else:
+                out = dict(msg)
+                out["id"] = miner_id
+                self.send(out)
+            return
+        if method == "mining.notify":
+            self.cache_job(msg.get("params") or [])
+        elif method == "mining.set_target" and msg.get("params"):
+            self.target = msg["params"][0]
+        elif method == "client.reconnect":
+            self.close("pool asked to reconnect")
+            return
+        if not self.subscribed:
+            self.early.append(line if line.endswith(b"\n") else line + b"\n")
+            return
+        self.send_raw(line if line.endswith(b"\n") else line + b"\n")
+
+    def hashrate(self, window=600):
+        t = now()
+        while self.window and self.window[0][0] < t - 3600:
+            self.window.popleft()
+        return sum(h for ts, h in self.window if ts >= t - window) / window
+
+    def status(self):
+        return {"worker": self.worker, "peer": self.peer, "pool": self.up.cfg.get("name") if self.up else None,
+                "accepted": self.accepted, "rejected": self.rejected, "filtered_low_diff": self.filtered,
+                "connected_min": int((now() - self.connected) / 60), "hashrate_10m_text": fmt_rate(self.hashrate(600)),
+                "slice_left_s": max(0, int(self.slice_end - now())) if self.up else None}
+
+# ----------------------------------------------------------------------------------------
 # Profile: one miner port, its pools, split and schedule
 # ----------------------------------------------------------------------------------------
 class Profile:
@@ -1510,7 +1875,7 @@ class Profile:
             self.server.close()
         for s in list(self.sessions):
             s.close("profile changed or removed")
-            if s.priv_up:
+            if getattr(s, "priv_up", None):
                 await s.priv_up.stop()
                 s.priv_up = None
         for u in self.all_upstreams():
@@ -1624,7 +1989,7 @@ class Profile:
         if self.is_idle_stop():
             writer.close()
             return
-        s = Session(self, reader, writer)
+        s = KdaSession(self, reader, writer) if self.family == "kda" else Session(self, reader, writer)
         self.sessions.add(s)
         self.ensure_upstreams()
         await s.run()
