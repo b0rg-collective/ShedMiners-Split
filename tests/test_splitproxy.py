@@ -246,13 +246,17 @@ class DropAvoidanceTests(unittest.TestCase):
         self.assertEqual(pr.pick(s).id, "only")
 
     def test_slow_reconnect_stretches_kadena_slice(self):
-        sess = sp.Session.__new__(sp.Session)
+        sess = sp.KdaSession.__new__(sp.KdaSession)
         sess.family = "kda"
         sess.algo = "kadena"
         sess.reconnect_s = 30.4
         sess.profile = type("P", (), {"cfg": {"slice_seconds": 600}})()
         self.assertGreaterEqual(sess.slice_len(), 600)
-        self.assertGreaterEqual(sp.Session.slice_len(sess), int(30.4 * 20))
+        self.assertGreaterEqual(sp.KdaSession.slice_len(sess), int(30.4 * 20))
+
+    def test_kda_full_nonce_keeps_pool_bytes_for_stats(self):
+        self.assertEqual(sp.kda_full_nonce("A1B2", "001122334455", 6), "A1B2001122334455")
+        self.assertEqual(sp.kda_full_nonce("A1B2", "A1B2001122334455", 6), "A1B2001122334455")
 
 
 class DashboardAssetTests(unittest.TestCase):
@@ -288,6 +292,12 @@ class FakePool:
         self.server = None
         self.port = None
         self.shares = []
+        self.subscribe_params = []
+        self.notify_params = None
+        self.set_target = None
+        self.job_id = None
+        self.en1 = None
+        self.en2size = None
 
     async def start(self):
         self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
@@ -310,17 +320,34 @@ class FakePool:
                     return
                 msg = json.loads(line)
                 mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or []
-                if method == "mining.subscribe":
+                if method == "mining.configure":
+                    await self._send(writer, {"id": mid, "result": {
+                        "version-rolling": True, "version-rolling.mask": "1fffe000"}, "error": None})
+                elif method == "mining.subscribe":
+                    self.subscribe_params.append(list(params))
                     if self.family == "kda":
-                        result = [None, "aabbcc", 5]
+                        self.en1, self.en2size = "A1B2c3", 5
+                        result = [None, self.en1, self.en2size]
                     elif self.family == "zec":
-                        result = [None, "aabbccdd"]
+                        self.en1 = "aabbccdd"
+                        result = [None, self.en1]
+                    elif self.family == "btc":
+                        self.en1, self.en2size = "AaBbCcDd", 8
+                        result = [[["mining.notify", "x"]], self.en1, self.en2size]
                     else:
-                        result = [[["mining.notify", "x"]], "aabbccdd", 8]
+                        self.en1, self.en2size = "aabbccdd", 8
+                        result = [[["mining.notify", "x"]], self.en1, self.en2size]
                     await self._send(writer, {"id": mid, "result": result, "error": None})
                 elif method == "mining.authorize":
                     await self._send(writer, {"id": mid, "result": True, "error": None})
-                    if self.family == "sia":
+                    if self.family == "btc":
+                        await self._send(writer, {"id": None, "method": "mining.set_difficulty", "params": [1]})
+                        job = ["btcjob", "11" * 32, "01000000", "00000000", [], "20000000",
+                               "1d00ffff", "5e000000", True]
+                        self.notify_params = job
+                        self.job_id = job[0]
+                        await self._send(writer, {"id": None, "method": "mining.notify", "params": job})
+                    elif self.family == "sia":
                         if self.mode == "sia-target":
                             await self._send(writer, {"id": None, "method": "mining.set_target",
                                                       "params": ["00000000ffff" + "00" * 26]})
@@ -333,15 +360,21 @@ class FakePool:
                             await self._send(writer, {"id": None, "method": "mining.notify", "params": sia_job()})
                     else:
                         target = "00" * 8 + "ff" * 24
+                        self.set_target = target
                         if self.mode == "diff-only":
                             await self._send(writer, {"id": None, "method": "mining.set_difficulty", "params": [8]})
                         else:
                             await self._send(writer, {"id": None, "method": "mining.set_target", "params": [target]})
                         if self.family == "kda":
-                            await self._send(writer, {"id": None, "method": "mining.notify",
-                                                      "params": ["kjob", kda_header(), True]})
+                            job = ["kJob/1", kda_header(), True]
+                            self.notify_params = job
+                            self.job_id = job[0]
+                            await self._send(writer, {"id": None, "method": "mining.notify", "params": job})
                         else:
-                            await self._send(writer, {"id": None, "method": "mining.notify", "params": zec_job()})
+                            job = zec_job()
+                            self.notify_params = job
+                            self.job_id = job[0]
+                            await self._send(writer, {"id": None, "method": "mining.notify", "params": job})
                 elif method == "mining.submit":
                     self.shares.append(params)
                     await self._send(writer, {"id": mid, "result": True, "error": None})
@@ -435,8 +468,17 @@ class StratumIntegrationTests(unittest.IsolatedAsyncioTestCase):
         got, reply = await _miner_session(cfg["listen_port"], ["ka3", None],
                                           ["rig1", "job", "0011223344"])
         self.assertIsNotNone(got["sub"])
-        self.assertTrue(got["sub"]["result"][1].startswith("aabbcc"))
+        # Direct connection: pool nonce1 / nonce2 size reach the miner untouched.
+        self.assertEqual(got["sub"]["result"][1], "A1B2c3")
+        self.assertEqual(got["sub"]["result"][2], 5)
+        notify = next(n for n in got["notes"] if n.get("method") == "mining.notify")
+        self.assertEqual(notify["params"][0], "kJob/1")
+        self.assertEqual(notify["params"], self.pools["kadena"].notify_params)
         self.assertEqual(reply["result"], True)
+        self.assertTrue(self.pools["kadena"].shares)
+        submitted = self.pools["kadena"].shares[-1]
+        self.assertEqual(submitted[1], "kJob/1")
+        self.assertEqual(submitted[2], "0011223344")
         view = self.app.stats.view("profiles", "kadena")
         self.assertGreaterEqual(view["shares_all"], 1)
         self.assertIsNotNone(view["best_all"])
@@ -487,6 +529,78 @@ class StratumIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st["devfee"]["pct"], 0)
         self.assertTrue(st["total_hashrate_10m_text"])
 
+    async def test_kadena_wire_fidelity_and_submit_extra_field(self):
+        pr, cfg = await self._boot("kadena", "kda", 24355)
+        reader, writer = await asyncio.open_connection("127.0.0.1", cfg["listen_port"])
+        sub_params = ["ka3/KA3", None]
+        writer.write((json.dumps({"id": 1, "method": "mining.subscribe", "params": sub_params}) + "\n").encode())
+        writer.write((json.dumps({"id": 2, "method": "mining.authorize", "params": ["wallet.ka3", "x"]}) + "\n").encode())
+        await writer.drain()
+        got = {"sub": None, "notes": []}
+        deadline = asyncio.get_event_loop().time() + 6
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                msg = await _read_json(reader, timeout=1)
+            except asyncio.TimeoutError:
+                if got["sub"] and any(n.get("method") == "mining.notify" for n in got["notes"]):
+                    break
+                continue
+            if msg.get("id") == 1:
+                got["sub"] = msg
+            else:
+                got["notes"].append(msg)
+        pool = self.pools["kadena"]
+        self.assertIn(sub_params, pool.subscribe_params)
+        self.assertEqual(got["sub"]["result"], [None, pool.en1, pool.en2size])
+        target = next(n for n in got["notes"] if n.get("method") == "mining.set_target")
+        self.assertEqual(target["params"], [pool.set_target])
+        notify = next(n for n in got["notes"] if n.get("method") == "mining.notify")
+        self.assertEqual(notify["params"], pool.notify_params)
+        extra = "0123456789abcdef"
+        writer.write((json.dumps({"id": 3, "method": "mining.submit",
+                                  "params": ["wallet.ka3", notify["params"][0], "0011223344", extra]}) + "\n").encode())
+        await writer.drain()
+        reply = None
+        deadline = asyncio.get_event_loop().time() + 5
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                msg = await _read_json(reader, timeout=1)
+            except asyncio.TimeoutError:
+                continue
+            if msg.get("id") == 3:
+                reply = msg
+                break
+        writer.close()
+        self.assertEqual(reply["result"], True)
+        submitted = pool.shares[-1]
+        self.assertEqual(submitted[1:], [notify["params"][0], "0011223344", extra])
+        view = self.app.stats.view("profiles", "kadena")
+        self.assertGreaterEqual(view["shares_all"], 1)
+        self.assertIsNotNone(view["best_all"])
+        self.assertGreater(view["best_all"]["diff"], 0)
+
+    async def _btc_share_roundtrip(self, algo, family, port):
+        pr, cfg = await self._boot(algo, family, port)
+        cfg["local_share_check"] = False
+        pr.cfg["local_share_check"] = False
+        got, reply = await _miner_session(
+            cfg["listen_port"], ["asic"],
+            ["rig1", "job", "00000001", "5e000000", "00000001"])
+        self.assertIsNotNone(got["sub"])
+        self.assertEqual(reply["result"], True)
+        self.assertTrue(self.pools[algo].shares)
+        view = self.app.stats.view("profiles", algo)
+        self.assertGreaterEqual(view["shares_all"], 1)
+        pool_status = pr.upstreams["p1"]
+        self.assertGreaterEqual(pool_status.accepted, 1)
+        return pr, got, reply
+
+    async def test_sha256_share_forward_and_stats(self):
+        await self._btc_share_roundtrip("sha256", "btc", 24350)
+
+    async def test_scrypt_share_forward_and_stats(self):
+        await self._btc_share_roundtrip("scrypt", "btc", 24351)
+
 
 class InnosiliconDialectTests(unittest.TestCase):
     def test_equihash_solution_prefix_and_case(self):
@@ -508,13 +622,15 @@ class InnosiliconDialectTests(unittest.TestCase):
         self.assertTrue(sol.startswith("fd4005"))
 
     def test_subscribe_result_variants(self):
-        self.assertEqual(sp.parse_subscribe_result("zec", [None, "AABBCCDD"]), ("aabbccdd", 28))
+        self.assertEqual(sp.parse_subscribe_result("zec", [None, "AABBCCDD"]), ("AABBCCDD", 28))
         self.assertEqual(sp.parse_subscribe_result("zec", [[["mining.notify", "x"]], "aabbccdd", 28]),
                          ("aabbccdd", 28))
         self.assertEqual(sp.parse_subscribe_result("zec", ["aabbccdd", None]), ("aabbccdd", 28))
         self.assertEqual(sp.parse_subscribe_result("sia", [[["mining.notify", "x"]], "AABBCCDD", 8]),
-                         ("aabbccdd", 8))
+                         ("AABBCCDD", 8))
         self.assertEqual(sp.parse_subscribe_result("sia", ["aabbccdd", 8]), ("aabbccdd", 8))
+        self.assertEqual(sp.parse_subscribe_result("btc", [[["mining.notify", "x"]], "AaBbCcDd", 8]),
+                         ("AaBbCcDd", 8))
 
     def test_sia_mining_notify_and_merkle_order(self):
         job = sp.normalize_sia_job([
