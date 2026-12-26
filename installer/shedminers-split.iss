@@ -1,6 +1,6 @@
-; ShedMiners Split installer (Inno Setup 6). Compile: ISCC shedminers-split.iss /DAppVer=1.1.1
+; ShedMiners Split installer (Inno Setup 6). Compile: ISCC shedminers-split.iss /DAppVer=1.2.0
 #ifndef AppVer
-  #define AppVer "1.1.1"
+  #define AppVer "1.2.0"
 #endif
 #define AppExe "ShedMinersSplit.exe"
 

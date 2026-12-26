@@ -9,10 +9,12 @@ On SHA-256 and Scrypt profiles, 2% of each miner's hashing time goes to the Shed
   - SHA-256: shed-p00l BCH PROP (stratum+tcp://174.138.71.205:3334).
   - Scrypt: shed-p00l LTC + DOGE PROP (stratum+tcp://174.138.71.205:3336).
   - Kadena: no dev fee.
+  - Equihash: no dev fee.
+  - Blake2b: no dev fee.
 The fee is shown in the dashboard ("Dev fee: 2%"), is not counted in your own pool split or stats, and if the dev pool cannot be reached your miner simply stays on your own pools.
 
 NETWORK
-The program listens for your miners on ports 3350 (SHA-256), 3351 (Scrypt) and 3352 (Kadena) on this PC, and the setup can ask Windows Firewall to allow them. The dashboard is only reachable from this PC unless you change that yourself.
+The program listens for your miners on ports 3350 (SHA-256), 3351 (Scrypt), 3352 (Kadena), 3353 (Equihash) and 3354 (Blake2b) on this PC, and the setup can ask Windows Firewall to allow them. The dashboard is only reachable from this PC unless you change that yourself.
 Once a day, and when you open the dashboard, it checks https://shed-p00l.com/split/version.json for a newer version. It only installs an update when you press the Update button, and it checks the download's SHA256 first.
 
 NO WARRANTY
