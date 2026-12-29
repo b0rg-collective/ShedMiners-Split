@@ -55,6 +55,7 @@ Name: "firewall"; Description: "Allow ShedMiners Split through &Windows Firewall
 [Files]
 Source: "..\pyi-work\dist\ShedMinersSplit\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\README.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\README.html"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autodesktop}\ShedMiners Split"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon

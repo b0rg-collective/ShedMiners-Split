@@ -1,3 +1,5 @@
+Logo and illustrated guide: README.html
+
 ShedMiners Split  -  https://shed-p00l.com
 ==========================================
 

@@ -1,3 +1,5 @@
+![SubSpace Shed Splitter](theme/splitter-logo.jpg)
+
 # ShedMiners Split
 
 **Version 1.2.1** — by [b0rg_collective](https://github.com/b0rg-collective) — [shed-p00l.com](https://shed-p00l.com)
